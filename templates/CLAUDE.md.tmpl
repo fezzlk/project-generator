@@ -14,6 +14,15 @@
 git push origin main
 ```
 
+### デプロイに関する注意事項
+
+- デプロイは **`cloudbuild.yaml` + Cloud Build トリガー (`{{SERVICE_NAME}}-deploy`)** 経由のみ
+- GCP Console の「Cloud Run にデプロイ」「ソースリポジトリを接続」機能は **絶対に使わない**（トリガーが重複し、費用が倍増する）
+- Cloud Run サービスは **{{REGION}} の1リージョンのみ**。複数リージョンへのデプロイは行わない
+- `cloudbuild.yaml` の `gcloud run deploy` オプションを変更する場合は、費用影響を確認してからにする
+- Artifact Registry の `cloud-run-source-deploy` は scaffold が明示的に作成する。コンテナイメージを保存するため、容量・世代数・保持方針を定期的に確認する
+- GCP を利用する作業の開始日には、Budget アラート、Cloud Run のスケール設定、Cloud Build トリガー数、Artifact Registry の保存状況を確認して費用監視状況を報告する
+
 ## ログ確認
 
 Cloud Run のログは cloud-run-logging MCP を使って確認できる。

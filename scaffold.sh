@@ -13,6 +13,48 @@ success() { echo -e "\033[1;32m[OK]\033[0m $*"; }
 warn() { echo -e "\033[1;33m[WARN]\033[0m $*"; }
 error() { echo -e "\033[1;31m[ERROR]\033[0m $*" >&2; }
 
+SKIPPED_ITEMS=()
+
+run_or_skip() {
+  local description="$1"
+  local remedy="$2"
+  shift 2
+  if "$@"; then
+    return 0
+  else
+    local rc=$?
+    error "${description} に失敗しました（終了コード: ${rc}）"
+    SKIPPED_ITEMS+=("${description}|${remedy}")
+    if confirm "  続行しますか？"; then
+      warn "スキップして続行"
+      return 0
+    else
+      error "中止しました。修正後に --from オプションで再開してください"
+      show_skipped_summary
+      exit 1
+    fi
+  fi
+}
+
+show_skipped_summary() {
+  if [[ ${#SKIPPED_ITEMS[@]} -eq 0 ]]; then
+    return
+  fi
+  echo ""
+  warn "=========================================="
+  warn "  スキップされた操作があります（要対応）"
+  warn "=========================================="
+  echo ""
+  for i in "${!SKIPPED_ITEMS[@]}"; do
+    local item="${SKIPPED_ITEMS[$i]}"
+    local desc="${item%%|*}"
+    local remedy="${item#*|}"
+    warn "[$((i + 1))] ${desc}"
+    info "    対応: ${remedy}"
+    echo ""
+  done
+}
+
 render_template() {
   local template="$1"
   local output="$2"
@@ -20,7 +62,6 @@ render_template() {
     -e "s|{{PROJECT_NAME}}|${PROJECT_NAME}|g" \
     -e "s|{{PROJECT_ID}}|${PROJECT_ID}|g" \
     -e "s|{{SERVICE_NAME}}|${SERVICE_NAME}|g" \
-    -e "s|{{REPO_NAME}}|${REPO_NAME}|g" \
     -e "s|{{REGION}}|${REGION}|g" \
     -e "s|{{HOME}}|${HOME}|g" \
     "$template" > "$output"
@@ -86,6 +127,8 @@ STEP_DESCRIPTIONS=(
   "Cloud Buildトリガー作成"
   "Firebaseセットアップ"
 )
+
+TOTAL_STEPS=${#STEPS[@]}
 
 show_steps() {
   echo ""
@@ -196,11 +239,11 @@ save_config() {
 PROJECT_NAME="${PROJECT_NAME}"
 PROJECT_ID="${PROJECT_ID}"
 SERVICE_NAME="${SERVICE_NAME}"
-REPO_NAME="${REPO_NAME}"
 REGION="${REGION}"
 OUTPUT_DIR="${OUTPUT_DIR}"
 USE_FIREBASE_AUTH="${USE_FIREBASE_AUTH}"
 USE_FIRESTORE="${USE_FIRESTORE}"
+GITHUB_OWNER="${GITHUB_OWNER:-}"
 CONF
   success "設定を保存: ${config_path}"
 }
@@ -238,10 +281,19 @@ if should_run 1; then
     load_config "$CONFIG_FILE"
   else
     read_input "プロジェクト名" "" PROJECT_NAME
-    read_input "GCPプロジェクトID" "${PROJECT_NAME}" PROJECT_ID
+    read_input "GCPプロジェクトID" "" PROJECT_ID
+
+    # GCPプロジェクトIDのバリデーション
+    while true; do
+      if [[ ! "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+        warn "GCPプロジェクトIDは6〜30文字、小文字・数字・ハイフンのみ（先頭は小文字、末尾は小文字か数字）"
+        read_input "GCPプロジェクトID" "" PROJECT_ID
+      else
+        break
+      fi
+    done
     SERVICE_NAME="${PROJECT_NAME}"
     read_input "Cloud Runサービス名" "${SERVICE_NAME}" SERVICE_NAME
-    read_input "Artifact Registryリポジトリ名" "${PROJECT_NAME}" REPO_NAME
     read_input "リージョン" "${DEFAULT_REGION}" REGION
     read_input "生成先ディレクトリ" "${DEFAULT_OUTPUT_BASE}/${PROJECT_NAME}" OUTPUT_DIR
 
@@ -260,7 +312,6 @@ if should_run 1; then
   info "プロジェクト名:    ${PROJECT_NAME}"
   info "GCPプロジェクトID: ${PROJECT_ID}"
   info "サービス名:        ${SERVICE_NAME}"
-  info "ARリポジトリ名:    ${REPO_NAME}"
   info "リージョン:        ${REGION}"
   info "生成先:            ${OUTPUT_DIR}"
   info "Firebase Auth:     ${USE_FIREBASE_AUTH}"
@@ -279,29 +330,32 @@ else
   if [[ -n "$CONFIG_FILE" ]]; then
     load_config "$CONFIG_FILE"
   else
-    read_input "プロジェクト名 or 生成先ディレクトリ" "" OUTPUT_DIR
-    SCAFFOLD_CONFIG=""
+    # DEFAULT_OUTPUT_BASE 配下の .scaffold-config を持つプロジェクトを検索
+    FOUND_CONFIGS=()
+    FOUND_NAMES=()
+    if [[ -d "${DEFAULT_OUTPUT_BASE}" ]]; then
+      while IFS= read -r config_path; do
+        FOUND_CONFIGS+=("$config_path")
+        FOUND_NAMES+=("$(basename "$(dirname "$config_path")")")
+      done < <(find "${DEFAULT_OUTPUT_BASE}" -maxdepth 2 -name ".scaffold-config" -type f 2>/dev/null | sort)
+    fi
 
-    # 入力値からconfig探索: そのまま → DEFAULT_OUTPUT_BASE配下 の順
-    CANDIDATES=(
-      "${OUTPUT_DIR}/.scaffold-config"
-      "${DEFAULT_OUTPUT_BASE}/${OUTPUT_DIR}/.scaffold-config"
-    )
-    for candidate in "${CANDIDATES[@]}"; do
-      if [[ -f "$candidate" ]]; then
-        SCAFFOLD_CONFIG="$candidate"
-        break
-      fi
-    done
-
-    if [[ -n "$SCAFFOLD_CONFIG" ]]; then
-      load_config "$SCAFFOLD_CONFIG"
-    else
-      error "設定ファイルが見つかりません"
-      info "  検索パス:"
-      for candidate in "${CANDIDATES[@]}"; do
-        info "    - ${candidate}"
+    if [[ ${#FOUND_CONFIGS[@]} -gt 0 ]]; then
+      echo "設定済みプロジェクト:"
+      echo ""
+      for i in "${!FOUND_NAMES[@]}"; do
+        printf "  %2d. %s\n" "$((i + 1))" "${FOUND_NAMES[$i]}"
       done
+      echo ""
+      read -rp "番号で選択 (1-${#FOUND_CONFIGS[@]}): " selection
+      if [[ "$selection" =~ ^[0-9]+$ ]] && (( selection >= 1 && selection <= ${#FOUND_CONFIGS[@]} )); then
+        load_config "${FOUND_CONFIGS[$((selection - 1))]}"
+      else
+        error "無効な選択です: ${selection}"
+        exit 1
+      fi
+    else
+      error "${DEFAULT_OUTPUT_BASE} 配下に設定済みプロジェクトが見つかりません"
       info "  --config で直接指定するか、ステップ1から実行してください"
       exit 1
     fi
@@ -311,13 +365,30 @@ else
   info "プロジェクト名:    ${PROJECT_NAME}"
   info "GCPプロジェクトID: ${PROJECT_ID}"
   info "サービス名:        ${SERVICE_NAME}"
-  info "ARリポジトリ名:    ${REPO_NAME}"
   info "リージョン:        ${REGION}"
   info "生成先:            ${OUTPUT_DIR}"
   info "Firebase Auth:     ${USE_FIREBASE_AUTH}"
   info "Firestore:         ${USE_FIRESTORE}"
   echo ""
 fi
+
+# ============================================================
+# ログ出力設定
+# ============================================================
+LOG_FILE="${OUTPUT_DIR}/.scaffold.log"
+info "ログ出力先: ${LOG_FILE}"
+exec > >(tee -a "${LOG_FILE}") 2>&1
+echo ""
+echo "=== scaffold 実行ログ: $(date '+%Y-%m-%d %H:%M:%S') ==="
+echo ""
+
+# GitHubオーナー取得（環境変数未設定 & 設定ファイルにもない場合）
+if [[ -z "${GITHUB_OWNER:-}" ]]; then
+  GITHUB_OWNER=$(gh api user --jq '.login' 2>/dev/null) || {
+    read_input "GitHubユーザー名（gh auth が無効のため手動入力）" "" GITHUB_OWNER
+  }
+fi
+export GITHUB_OWNER
 
 # 共通変数
 SA_NAME="${SERVICE_NAME}-run"
@@ -327,7 +398,7 @@ SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 # 2. generate: テンプレートからファイル生成
 # ----------------------------------------------------------
 if should_run 2; then
-  info "[2/11] テンプレートからファイル生成"
+  info "[2/${TOTAL_STEPS}] テンプレートからファイル生成"
   mkdir -p "${OUTPUT_DIR}/.github/workflows"
 
   render_template "${TEMPLATES_DIR}/cloudbuild.yaml.tmpl" "${OUTPUT_DIR}/cloudbuild.yaml"
@@ -355,7 +426,7 @@ fi
 # 3. github: GitHubリポジトリ作成
 # ----------------------------------------------------------
 if should_run 3; then
-  info "[3/11] GitHubリポジトリ作成"
+  info "[3/${TOTAL_STEPS}] GitHubリポジトリ作成"
   if confirm "  実行しますか？"; then
     bash "${SCRIPTS_DIR}/setup-github-repo.sh" "${PROJECT_NAME}" "${OUTPUT_DIR}"
   else
@@ -368,8 +439,10 @@ fi
 # 4. gcp-set-project: GCPプロジェクト設定
 # ----------------------------------------------------------
 if should_run 4; then
-  info "[4/11] GCPプロジェクト設定: ${PROJECT_ID}"
-  gcloud config set project "${PROJECT_ID}"
+  info "[4/${TOTAL_STEPS}] GCPプロジェクト設定: ${PROJECT_ID}"
+  run_or_skip "GCPプロジェクト設定" \
+    "gcloud config set project ${PROJECT_ID} を手動実行してください。プロジェクトID が正しいか確認してください" \
+    gcloud config set project "${PROJECT_ID}"
   success "プロジェクト設定完了"
   echo ""
 fi
@@ -378,7 +451,7 @@ fi
 # 5. gcp-enable-apis: API有効化
 # ----------------------------------------------------------
 if should_run 5; then
-  info "[5/11] GCP APIを有効化中..."
+  info "[5/${TOTAL_STEPS}] GCP APIを有効化中..."
   APIS=(
     run.googleapis.com
     artifactregistry.googleapis.com
@@ -400,16 +473,19 @@ fi
 # 6. gcp-artifact-registry: ARリポジトリ作成
 # ----------------------------------------------------------
 if should_run 6; then
-  info "[6/11] Artifact Registryリポジトリ作成"
-  if gcloud artifacts repositories describe "${REPO_NAME}" \
+  AR_REPOSITORY="cloud-run-source-deploy"
+  info "[6/${TOTAL_STEPS}] Artifact Registryリポジトリ作成: ${AR_REPOSITORY}"
+  if gcloud artifacts repositories describe "${AR_REPOSITORY}" \
       --location="${REGION}" --format="value(name)" 2>/dev/null; then
-    warn "リポジトリ ${REPO_NAME} は既に存在します（スキップ）"
+    warn "リポジトリ ${AR_REPOSITORY} は既に存在します（スキップ）"
   else
-    gcloud artifacts repositories create "${REPO_NAME}" \
-      --repository-format=docker \
-      --location="${REGION}" \
-      --description="Docker repository for ${SERVICE_NAME}"
-    success "リポジトリ ${REPO_NAME} を作成しました"
+    run_or_skip "Artifact Registryリポジトリ作成 (${AR_REPOSITORY})" \
+      "権限を確認後に ./scaffold.sh --from 6 で再実行してください" \
+      gcloud artifacts repositories create "${AR_REPOSITORY}" \
+        --repository-format=docker \
+        --location="${REGION}" \
+        --description="Docker images for Cloud Run services"
+    success "リポジトリ ${AR_REPOSITORY} を作成しました"
   fi
   echo ""
 fi
@@ -418,12 +494,14 @@ fi
 # 7. gcp-service-account: サービスアカウント作成
 # ----------------------------------------------------------
 if should_run 7; then
-  info "[7/11] サービスアカウント作成: ${SA_NAME}"
+  info "[7/${TOTAL_STEPS}] サービスアカウント作成: ${SA_NAME}"
   if gcloud iam service-accounts describe "${SA_EMAIL}" 2>/dev/null; then
     warn "サービスアカウント ${SA_NAME} は既に存在します（スキップ）"
   else
-    gcloud iam service-accounts create "${SA_NAME}" \
-      --display-name="Cloud Run service account for ${SERVICE_NAME}"
+    run_or_skip "サービスアカウント作成 (${SA_NAME})" \
+      "GCPコンソール > IAMと管理 > サービスアカウント で ${SA_NAME} を作成するか、権限付与後に ./scaffold.sh --from 7 で再実行してください" \
+      gcloud iam service-accounts create "${SA_NAME}" \
+        --display-name="Cloud Run service account for ${SERVICE_NAME}"
     success "サービスアカウント ${SA_NAME} を作成しました"
   fi
   echo ""
@@ -433,7 +511,7 @@ fi
 # 8. gcp-sa-iam: SAへのIAMロール付与
 # ----------------------------------------------------------
 if should_run 8; then
-  info "[8/11] サービスアカウントにIAMロール付与"
+  info "[8/${TOTAL_STEPS}] サービスアカウントにIAMロール付与"
   ROLES=(
     roles/datastore.user
     roles/secretmanager.secretAccessor
@@ -441,11 +519,13 @@ if should_run 8; then
   )
   for role in "${ROLES[@]}"; do
     info "  ${role}"
-    gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
-      --member="serviceAccount:${SA_EMAIL}" \
-      --role="${role}" \
-      --condition=None \
-      --quiet 2>/dev/null || true
+    run_or_skip "IAMロール付与 (${role} → ${SA_EMAIL})" \
+      "GCPコンソール > IAM で ${SA_EMAIL} に ${role} を付与するか、権限修正後に ./scaffold.sh --from 8 で再実行してください" \
+      gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+        --member="serviceAccount:${SA_EMAIL}" \
+        --role="${role}" \
+        --condition=None \
+        --quiet
   done
   success "IAMロール付与完了"
   echo ""
@@ -455,24 +535,37 @@ fi
 # 9. gcp-cloudbuild-iam: Cloud Build SAへのIAMロール付与
 # ----------------------------------------------------------
 if should_run 9; then
-  info "[9/11] Cloud Buildサービスアカウントに権限付与"
-  PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format="value(projectNumber)")
-  CB_SA="${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com"
+  info "[9/${TOTAL_STEPS}] Cloud Buildサービスアカウントに権限付与"
+  if ! PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format="value(projectNumber)" 2>&1); then
+    error "プロジェクト番号の取得に失敗: ${PROJECT_NUMBER}"
+    SKIPPED_ITEMS+=("Cloud Build IAMロール付与（プロジェクト番号取得失敗）|プロジェクト ${PROJECT_ID} へのアクセス権を確認し、権限修正後に ./scaffold.sh --from 9 で再実行してください")
+    if confirm "  続行しますか？"; then
+      warn "ステップ8をスキップして続行"
+    else
+      error "中止しました。修正後に --from 9 で再開してください"
+      show_skipped_summary
+      exit 1
+    fi
+  else
+    CB_SA="${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com"
 
-  CB_ROLES=(
-    roles/run.admin
-    roles/iam.serviceAccountUser
-    roles/artifactregistry.writer
-  )
-  for role in "${CB_ROLES[@]}"; do
-    info "  ${role} → ${CB_SA}"
-    gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
-      --member="serviceAccount:${CB_SA}" \
-      --role="${role}" \
-      --condition=None \
-      --quiet 2>/dev/null || true
-  done
-  success "Cloud Build権限付与完了"
+    CB_ROLES=(
+      roles/run.admin
+      roles/iam.serviceAccountUser
+      roles/artifactregistry.writer
+    )
+    for role in "${CB_ROLES[@]}"; do
+      info "  ${role} → ${CB_SA}"
+      run_or_skip "Cloud Build IAMロール付与 (${role} → ${CB_SA})" \
+        "GCPコンソール > IAM で ${CB_SA} に ${role} を付与するか、権限修正後に ./scaffold.sh --from 9 で再実行してください" \
+        gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+          --member="serviceAccount:${CB_SA}" \
+          --role="${role}" \
+          --condition=None \
+          --quiet
+    done
+    success "Cloud Build権限付与完了"
+  fi
   echo ""
 fi
 
@@ -480,10 +573,10 @@ fi
 # 10. cloud-build-trigger: Cloud Buildトリガー作成
 # ----------------------------------------------------------
 if should_run 10; then
-  info "[10/11] Cloud Buildトリガー作成"
+  info "[10/${TOTAL_STEPS}] Cloud Buildトリガー作成"
   if confirm "  実行しますか？"; then
     bash "${SCRIPTS_DIR}/setup-cloud-build-trigger.sh" \
-      "${PROJECT_ID}" "${PROJECT_NAME}" "${REPO_NAME}"
+      "${PROJECT_ID}" "${PROJECT_NAME}"
   else
     warn "スキップ"
   fi
@@ -495,7 +588,7 @@ fi
 # ----------------------------------------------------------
 if should_run 11; then
   if [[ "${USE_FIREBASE_AUTH}" == "y" || "${USE_FIRESTORE}" == "y" ]]; then
-    info "[11/11] Firebaseセットアップ"
+    info "[11/${TOTAL_STEPS}] Firebaseセットアップ"
     if confirm "  実行しますか？"; then
       bash "${SCRIPTS_DIR}/setup-firebase.sh" \
         "${PROJECT_ID}" "${USE_FIREBASE_AUTH}" "${USE_FIRESTORE}" "${REGION}"
@@ -509,8 +602,14 @@ fi
 # ============================================================
 # 完了
 # ============================================================
+show_skipped_summary
+
 echo ""
-success "セットアップが完了しました！"
+if [[ ${#SKIPPED_ITEMS[@]} -gt 0 ]]; then
+  warn "セットアップが完了しました（一部スキップあり — 上記の残作業を確認してください）"
+else
+  success "セットアップが完了しました！"
+fi
 echo ""
 info "次のステップ:"
 info "  1. cd ${OUTPUT_DIR}"

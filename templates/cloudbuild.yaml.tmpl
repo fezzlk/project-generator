@@ -1,3 +1,23 @@
+# ============================================================
+# Cloud Build 設定
+# ============================================================
+# このファイルは scaffold.sh で生成されたものです。
+#
+# 【重要】費用に関する注意:
+# - このファイルと対応する Cloud Build トリガー ({{SERVICE_NAME}}-deploy) が
+#   唯一のデプロイ経路です
+# - GCP Console の「Cloud Run にデプロイ」機能で別のトリガーを作成しないでください
+#   （トリガーが重複し、ビルド・イメージ保存・Cloud Run の費用が倍増します）
+# - 複数リージョンへのデプロイが必要な場合は、このファイル内にステップを追加してください
+#   （別トリガーを作成しない）
+#
+# 【変更時の注意】以下のオプションは費用に直結するため、追加前に影響を確認:
+# - --no-cpu-throttling / startup-cpu-boost  → アイドル時もCPU課金
+# - --session-affinity                       → スケールダウンが遅延
+# - --timeout (300秒超)                      → インスタンス長時間保持
+# - --min-instances (1以上)                  → 常時課金
+# ============================================================
+
 steps:
   # Step 1: Docker build
   - name: "gcr.io/cloud-builders/docker"
@@ -5,8 +25,8 @@ steps:
     args:
       - "build"
       # TODO: 必要に応じて --build-arg を追加
-      - "-t=asia-northeast1-docker.pkg.dev/{{PROJECT_ID}}/{{REPO_NAME}}/{{SERVICE_NAME}}:$COMMIT_SHA"
-      - "-t=asia-northeast1-docker.pkg.dev/{{PROJECT_ID}}/{{REPO_NAME}}/{{SERVICE_NAME}}:latest"
+      - "-t={{REGION}}-docker.pkg.dev/{{PROJECT_ID}}/cloud-run-source-deploy/{{SERVICE_NAME}}:$COMMIT_SHA"
+      - "-t={{REGION}}-docker.pkg.dev/{{PROJECT_ID}}/cloud-run-source-deploy/{{SERVICE_NAME}}:latest"
       - "."
 
   # Step 2: Push image to Artifact Registry
@@ -16,7 +36,7 @@ steps:
     args:
       - "push"
       - "--all-tags"
-      - "asia-northeast1-docker.pkg.dev/{{PROJECT_ID}}/{{REPO_NAME}}/{{SERVICE_NAME}}"
+      - "{{REGION}}-docker.pkg.dev/{{PROJECT_ID}}/cloud-run-source-deploy/{{SERVICE_NAME}}"
 
   # Step 3: Deploy to Cloud Run
   - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
@@ -27,12 +47,16 @@ steps:
       - "run"
       - "deploy"
       - "{{SERVICE_NAME}}"
-      - "--image=asia-northeast1-docker.pkg.dev/{{PROJECT_ID}}/{{REPO_NAME}}/{{SERVICE_NAME}}:$COMMIT_SHA"
+      - "--image={{REGION}}-docker.pkg.dev/{{PROJECT_ID}}/cloud-run-source-deploy/{{SERVICE_NAME}}:$COMMIT_SHA"
       - "--region={{REGION}}"
       - "--memory=512Mi"
       - "--cpu=1"
+      - "--cpu-throttling"
+      - "--no-cpu-boost"
+      - "--no-session-affinity"
       - "--min-instances=0"
       - "--max-instances=10"
+      - "--timeout=300"
       - "--allow-unauthenticated"
       - "--service-account={{SERVICE_NAME}}-run@{{PROJECT_ID}}.iam.gserviceaccount.com"
       # TODO: 環境変数を設定

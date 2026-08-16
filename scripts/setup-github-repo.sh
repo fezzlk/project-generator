@@ -20,15 +20,7 @@ fi
 
 info "GitHubリポジトリを作成中: ${REPO_NAME}"
 
-# リポジトリ作成（既存チェック）
-if gh repo view "${REPO_NAME}" &>/dev/null; then
-  warn "リポジトリ ${REPO_NAME} は既に存在します（スキップ）"
-else
-  gh repo create "${REPO_NAME}" --private --source="${PROJECT_DIR}"
-  success "リポジトリ ${REPO_NAME} を作成しました"
-fi
-
-# git初期化＆初回push
+# git初期化（gh repo create --source の前に必要）
 cd "${PROJECT_DIR}"
 
 if [[ ! -d .git ]]; then
@@ -38,8 +30,24 @@ if [[ ! -d .git ]]; then
   success "初回コミット作成"
 fi
 
+# リポジトリ作成（既存チェック）
+if gh repo view "${REPO_NAME}" &>/dev/null; then
+  warn "リポジトリ ${REPO_NAME} は既に存在します（スキップ）"
+else
+  gh repo create "${REPO_NAME}" --private --source="${PROJECT_DIR}"
+  success "リポジトリ ${REPO_NAME} を作成しました"
+fi
+
+# GitHubオーナー取得（環境変数 > gh CLI）
+if [[ -z "${GITHUB_OWNER:-}" ]]; then
+  GITHUB_OWNER=$(gh api user --jq '.login' 2>/dev/null) || {
+    echo "Error: GitHubユーザーを取得できませんでした"
+    echo "  環境変数 GITHUB_OWNER を設定するか、gh auth login を実行してください"
+    exit 1
+  }
+fi
+
 # リモート設定
-GITHUB_OWNER=$(gh api user --jq '.login')
 REMOTE_URL="https://github.com/${GITHUB_OWNER}/${REPO_NAME}.git"
 
 if git remote get-url origin &>/dev/null; then

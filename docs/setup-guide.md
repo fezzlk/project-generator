@@ -84,6 +84,8 @@ scaffold.sh は11ステップのフラット構成です。`--from` オプショ
 11. firebase                 Firebaseセットアップ
 ```
 
+> Artifact Registry リポジトリ `cloud-run-source-deploy` は scaffold が明示的に作成します。空のリポジトリには保存物がないため、保存容量の料金は発生しません。Cloud Run コンソールの自動作成には依存しません。
+
 ### 途中から再開する
 
 ステップ1の実行時に設定が `<生成先>/.scaffold-config` に自動保存されます。
