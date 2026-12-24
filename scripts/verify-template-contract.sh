@@ -8,12 +8,15 @@ for file in "$TEMPLATE" "$ROOT/templates/Dockerfile.tmpl" "$ROOT/templates/docke
   test -s "$file" || { echo "Missing required template: $file" >&2; exit 1; }
 done
 
+# Judge only the effective configuration: comments may name the forbidden options.
+CONFIG="$(grep -v '^[[:space:]]*#' "$TEMPLATE")"
+
 require() {
-  grep -Fq -- "$1" "$TEMPLATE" || { echo "Required Cloud Run guard missing: $1" >&2; exit 1; }
+  grep -Fq -- "$1" <<<"$CONFIG" || { echo "Required Cloud Run guard missing: $1" >&2; exit 1; }
 }
 
 forbid() {
-  if grep -Fq -- "$1" "$TEMPLATE"; then
+  if grep -Fq -- "$1" <<<"$CONFIG"; then
     echo "Unsafe Cloud Run option found: $1" >&2
     exit 1
   fi
