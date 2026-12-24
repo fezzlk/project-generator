@@ -20,6 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash scripts/verify-template-contract.sh
       - run: bash -n scaffold.sh scripts/*.sh
